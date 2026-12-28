@@ -6758,12 +6758,13 @@ class TableConfigurator {
 
 // ─── Bootstrap ───────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
+  // 1 = altijd tonen (test), 0 = nooit. Eerst lezen: de configurator herschrijft het adres.
+  const keuze = new URLSearchParams(location.search).get('interieur');
   window._configurator = new TableConfigurator();
   // Interieurfoto's (AI): zelfde functie als de Duitse configurator, afbeeldingen komen van die server.
   // Uitzetten: ?interieur=0. Aan/uit voor de hele shop: NL_AN op de Duitse server. Is de dienst niet bereikbaar, dan verschijnt de knop gewoon niet.
   (async () => {
     try {
-      const keuze = new URLSearchParams(location.search).get('interieur'); // 1 = altijd tonen (test)
       if (keuze === '0') return;
       const m = await import('./interior.js');
       if (keuze === '1' || (await (await fetch(m.API + '/api/interior/status?shop=nl')).json()).live) m.initInterior(window._configurator);
