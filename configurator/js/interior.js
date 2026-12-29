@@ -4,7 +4,7 @@ import * as THREE from 'three';
 
 // Leer = dieser Server. Der niederländische Konfigurator nutzt dieselbe Datei mit übersetzten Texten
 // (tools/interieur-nl.py) und ruft damit diesen Server auf: ein Schlüssel, ein Limit, eine Galerie.
-export const API = 'https://zazawoods-esstisch-konfigurator-production.up.railway.app';
+export const API = 'https://zazawoods-esstisch-konfigurator-production.up.railway.app', SHOP = '?shop=nl';
 const voll = (u) => (u[0] === '/' ? API + u : u);
 
 const STYLES = [['skandi', 'Scandinavisch'], ['modern', 'Modern'], ['loft', 'Industriële loft'], ['landhaus', 'Landelijk']];
@@ -24,7 +24,7 @@ const PFEIL_L = svg('<path d="M15 5l-7 7 7 7"/>'), PFEIL_R = svg('<path d="M9 5l
 const CSS = `
 .interior-btn{position:absolute;top:24px;left:50%;transform:translateX(-50%);height:44px;padding:0 20px;border-radius:22px;border:1px solid var(--color-border);background:var(--color-white);color:var(--color-text);font-family:inherit;font-size:14px;font-weight:500;display:flex;align-items:center;gap:8px;cursor:pointer;box-shadow:var(--shadow-sm);white-space:nowrap;z-index:5}
 .interior-btn:hover{background:var(--color-text);color:var(--color-white)}
-.interior-pop[hidden]{display:none}
+.interior-pop[hidden],.interior-btn[hidden]{display:none!important}
 .interior-pop{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px}
 .interior-box{background:#fff;border-radius:16px;width:min(920px,100%);max-height:100%;overflow:auto;padding:20px;position:relative;box-sizing:border-box}
 .interior-box h3{margin:0 44px 4px 0;font-size:18px;font-weight:600}
@@ -120,7 +120,7 @@ export function initInterior(cfg) {
       <div class="interior-row"><button type="button" class="interior-up"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="margin-right:8px"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v4h16v-4"/></svg><span>Foto van uw eigen ruimte uploaden</span></button><button type="button" class="interior-del" hidden>Foto verwijderen</button><input type="file" class="interior-file" accept="image/*" aria-label="Foto van uw eigen ruimte" hidden></div>
       <p class="interior-or">of kies een woonstijl:</p>
       <div class="interior-row interior-styles" role="group" aria-label="Woonstijl">${STYLES.map(([id, n]) => `<button type="button" data-style="${id}">${n}</button>`).join('')}</div>
-      <div class="interior-row"><button type="button" class="main interior-go">2 afbeeldingen maken</button><button type="button" class="interior-cart" hidden>In winkelwagen</button><button type="button" class="interior-laden" hidden>${LADEN}<span>Afbeelding downloaden</span></button></div>
+      <div class="interior-row"><button type="button" class="main interior-go">Afbeelding maken</button><button type="button" class="interior-zwei" hidden>Tweede weergave maken</button><button type="button" class="interior-cart" hidden>In winkelwagen</button><button type="button" class="interior-laden" hidden>${LADEN}<span>Afbeelding downloaden</span></button></div>
     </div>`;
   document.body.append(pop);
   const lupe = document.createElement('div');
@@ -135,6 +135,7 @@ export function initInterior(cfg) {
 
   const $ = (s) => pop.querySelector(s);
   const stage = $('.interior-stage'), img = $('.interior-stage img'), note = $('.interior-note'), go = $('.interior-go');
+  const zweiKnopf = $('.interior-zwei');
   const cart = $('.interior-cart'), tag = $('.interior-tag'), wait = $('.interior-wait span');
   const up = $('.interior-up'), del = $('.interior-del'), file = $('.interior-file');
   let room = null; // { url, ratio } – Foto bleibt nur in dieser geöffneten Seite
@@ -164,6 +165,8 @@ export function initInterior(cfg) {
     p.textContent = `Maximaal ${quota.limit} aanvragen met elk 2 afbeeldingen per dag en apparaat.` + (gesperrt() ? ` Daglimiet bereikt.${wannFrei()}` : quota.rest !== null && quota.rest < quota.limit ? ` Nog ${quota.rest} over.` : '');
     go.disabled = stage.classList.contains('busy') || gesperrt();
   }
+  const anfragen = new WeakMap(); // Anfrage zu einem Bild, für die zweite Ansicht (nur bis zum Neuladen)
+  const offen = (a) => !!a && a.urls.length === 1 && anfragen.has(a);
   const shown = {}; // Tisch + Stil → nächste Bildvariante
 
   // ── Bilder dieser Sitzung ──
@@ -206,18 +209,19 @@ export function initInterior(cfg) {
     stage.style.aspectRatio = a.raum ? String(a.raum) : '';
     tag.hidden = false;
     tag.textContent = a.demo ? 'Voorbeeldafbeelding (test)' : 'AI-visualisatie';
-    const zwei = a.urls.length > 1, selbe = a.tisch === tischId();
-    stage.querySelectorAll('.interior-nav').forEach((b) => { b.hidden = !zwei; });
-    $('.interior-zahl').hidden = !zwei;
-    $('.interior-zahl').textContent = `${nr + 1} / ${a.urls.length}`;
+    const mehr = offen(a), zwei = a.urls.length > 1, selbe = a.tisch === tischId();
+    stage.querySelectorAll('.interior-nav').forEach((b) => { b.hidden = !zwei && !(mehr && b.classList.contains('r')); });
+    $('.interior-zahl').hidden = !zwei && !mehr;
+    $('.interior-zahl').textContent = `${nr + 1} / ${mehr ? 2 : a.urls.length}`;
+    zweiKnopf.hidden = !mehr;
     $('.interior-gross').hidden = $('.interior-laden').hidden = false;
     // Älteres Bild mit anderer Konfiguration: klar dazuschreiben, nichts Falsches in den Warenkorb legen.
     cart.hidden = !selbe;
-    message((selbe ? '' : 'Deze afbeelding toont een eerdere keuze: ' + a.text + '. ') + (zwei ? 'Met de pijlen wisselt u tussen de afbeeldingen. ' : '') + 'Tik op de afbeelding om te vergroten.');
+    message((selbe ? '' : 'Deze afbeelding toont een eerdere keuze: ' + a.text + '. ') + (zwei ? 'Met de pijlen wisselt u tussen de afbeeldingen. ' : mehr ? 'Een tweede weergave van deze tafel is inbegrepen en telt niet extra mee. ' : '') + 'Tik op de afbeelding om te vergroten.');
     leiste();
     if (!lupe.hidden) lupeZeige();
   }
-  const blaettern = (d) => { if (akt && akt.urls.length > 1) zeige(akt, nr + d); };
+  const blaettern = (d) => { if (akt && akt.urls.length > 1) zeige(akt, nr + d); else if (d > 0 && offen(akt)) zweite(); };
 
   // ── Große Ansicht: Tasten, Mausrad, zwei Finger, Doppeltipp, Ziehen ──
   const gross = lupe.querySelector('img');
@@ -241,7 +245,7 @@ export function initInterior(cfg) {
   }
   function lupeZeige() {
     gross.src = voll(akt.urls[nr]); gross.alt = img.alt;
-    lupe.querySelectorAll('.interior-nav').forEach((b) => { b.style.display = akt.urls.length > 1 ? '' : 'none'; });
+    lupe.querySelectorAll('.interior-nav').forEach((b) => { b.style.display = akt.urls.length > 1 || (offen(akt) && b.classList.contains('r')) ? '' : 'none'; });
     z = 1; vx = vy = 0; lage();
   }
   function lupeAuf() { if (!akt || stage.classList.contains('busy')) return; lupe.hidden = false; lupe.style.display = ''; lupeZeige(); lupe.querySelector('.interior-x').focus(); }
@@ -322,12 +326,12 @@ export function initInterior(cfg) {
     leiste();
     stage.classList.toggle('room', !!room);
     stage.style.aspectRatio = room ? String(room.ratio) : '';
-    cart.hidden = tag.hidden = $('.interior-laden').hidden = true;
+    cart.hidden = tag.hidden = zweiKnopf.hidden = $('.interior-laden').hidden = true;
     // Eigenes Foto und Wohnstil schließen sich aus.
     $('.interior-styles').hidden = $('.interior-or').hidden = !!room;
     del.hidden = !room;
     up.querySelector('span').textContent = room ? 'Andere foto kiezen' : handy() ? 'Foto van uw eigen ruimte maken' : 'Foto van uw eigen ruimte uploaden';
-    go.textContent = room ? 'Tafel in mijn ruimte plaatsen' : '2 afbeeldingen maken';
+    go.textContent = room ? 'Tafel in mijn ruimte plaatsen' : 'Afbeelding maken';
     message(room
       ? 'Uw foto wordt naar Google gestuurd om de afbeeldingen te maken en wordt niet door ons opgeslagen. Gebruik a.u.b. geen foto\'s met personen.'
       : (handy() ? 'Kies een woonstijl of maak een foto van uw ruimte.' : 'Kies een woonstijl of upload een foto van uw ruimte.') + ' Het maken kan tot een minuut duren.');
@@ -371,16 +375,33 @@ export function initInterior(cfg) {
     // Zuletzt erstellte Bilder wieder zeigen, am liebsten die zu genau diesem Tisch. Hat der Kunde den
     // Tisch geändert, steht das dabei, und die Leiste führt zu allen Bildern der Sitzung.
     const schon = serie.find((a) => a.tisch === tischId()) || serie[0];
-    if (schon) { zeige(schon, 0); go.textContent = room ? go.textContent : schon.tisch === tischId() ? 'Nieuwe afbeeldingen maken' : '2 afbeeldingen van de nieuwe tafel maken'; }
+    if (schon) { zeige(schon, 0); go.textContent = room ? go.textContent : schon.tisch === tischId() ? 'Nieuwe afbeelding maken' : 'Afbeelding van de nieuwe tafel maken'; }
     pop.hidden = false;
     go.focus();
     zeigeLimit();
     try { // Reststand holen, damit ein erreichtes Limit sofort sichtbar ist
-      const r = await fetch(API + '/api/interior/status', { headers: kopf() });
-      zeigeLimit(await r.json());
+      const r = await fetch(API + '/api/interior/status' + SHOP, { headers: kopf() });
+      const j = await r.json();
+      if (r.ok && j.live === false && !stage.classList.contains('busy')) return aus(true);
+      zeigeLimit(j);
       if (gesperrt() && !stage.classList.contains('busy')) message(limitText(), true);
     } catch (e) { /* der Server prüft ohnehin beim Erstellen */ }
   }
+  // Funktioniert die Erstellung gerade nicht, verschwindet der Knopf und kommt von selbst zurück.
+  function aus(gleich) {
+    btn.hidden = true;
+    if (gleich && !pop.hidden && !akt) { close(); cfg.showToast('De interieurweergave is momenteel niet beschikbaar.'); }
+    else if (gleich && !pop.hidden) go.disabled = zweiKnopf.disabled = true;
+  }
+  async function pruefen() {
+    try {
+      const r = await fetch(API + '/api/interior/status' + SHOP, { headers: kopf() }), j = await r.json();
+      if (!r.ok) return;
+      if (j.live === false) aus(false); else btn.hidden = zweiKnopf.disabled = false;
+    } catch (e) { /* kurz ohne Netz: Knopf lassen */ }
+  }
+  setInterval(() => { if (!document.hidden) pruefen(); }, 120000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pruefen(); });
   // Läuft gerade eine Anfrage, darf sie zu Ende laufen: Die Bilder liegen danach in der Sitzung.
   function close() { if (!lupe.hidden) lupeZu(); run++; setBusy(false); pop.hidden = true; btn.focus(); }
 
@@ -399,15 +420,16 @@ export function initInterior(cfg) {
     const vorher = { a: akt, i: nr }, sorte = tischId() + styleId;
     ctrl = new AbortController();
     const kill = setTimeout(() => ctrl.abort(), 200000);
-    cart.hidden = tag.hidden = $('.interior-laden').hidden = true;
+    cart.hidden = tag.hidden = zweiKnopf.hidden = $('.interior-laden').hidden = true;
     message('');
     setBusy(true);
     let error = null;
     try {
       const variant = (shown[sorte] ?? serie.filter((a) => a.tisch === tischId() && a.stil === styleId && !a.raum).length) % 10;
+      const auftrag = { config: { ...config, style: styleId }, snapshot: model, variant, room: raum ? raum.url : undefined };
       const r = await fetch(API + '/api/interior', {
         method: 'POST', signal: ctrl.signal, headers: kopf({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ config: { ...config, style: styleId }, snapshot: model, variant, room: raum ? raum.url : undefined })
+        body: JSON.stringify({ ...auftrag, bild: 0 })
       });
       const j = await r.json().catch(() => ({}));
       zeigeLimit(j);
@@ -419,19 +441,51 @@ export function initInterior(cfg) {
         const p = fertig[0][1];
         // Auch wenn das Fenster inzwischen zu ist: Bilder behalten, sie zählen ja zum Limit.
         const a = { urls: raum ? fertig.map((x) => klein(x[1])) : fertig.map((x) => x[0]), tisch, text, stil: styleId, demo: j.demo || undefined, raum: raum ? p.naturalWidth / p.naturalHeight : undefined };
+        if (a.urls.length === 1 && !a.demo) anfragen.set(a, auftrag);
         if (!raum) shown[sorte] = variant + 1;
         serie = [a, ...serie.filter((x) => x.urls[0] !== a.urls[0])].slice(0, 12);
         merken();
         if (mine !== run) { if (!pop.hidden) leiste(); return; }
         setBusy(false);
         zeige(a, 0);
-        go.textContent = 'Nieuwe afbeeldingen maken';
+        go.textContent = 'Nieuwe afbeelding maken';
       }
     } catch (e) { error = 'failed'; }
-    finally { clearTimeout(kill); if (mine === run) setBusy(false); }
+    finally { clearTimeout(kill); if (mine === run) setBusy(false); if (error && error !== 'limit') pruefen(); }
     // Limit erreicht: letztes Bild stehen lassen, nur den Hinweis zeigen.
     if (mine === run && error === 'limit') { if (vorher.a) zeige(vorher.a, vorher.i); message(limitText(), true); }
     else if (mine === run && error) { reset(); message(ERRORS[error] || 'De afbeelding kon niet worden gemaakt. Probeer het nog eens.', true); }
+  }
+
+  // Zweite Ansicht erst auf Wunsch erstellen: spart die Hälfte der Kosten, wenn ein Bild genügt.
+  async function zweite() {
+    const a = akt, auftrag = anfragen.get(a);
+    if (!auftrag || stage.classList.contains('busy')) return;
+    if (!lupe.hidden) lupeZu();
+    const mine = ++run;
+    ctrl = new AbortController();
+    const kill = setTimeout(() => ctrl.abort(), 200000);
+    zweiKnopf.hidden = cart.hidden = true;
+    message('');
+    setBusy(true);
+    let error = null;
+    try {
+      const r = await fetch(API + '/api/interior', { method: 'POST', signal: ctrl.signal, headers: kopf({ 'Content-Type': 'application/json' }), body: JSON.stringify({ ...auftrag, bild: 1 }) });
+      const j = await r.json().catch(() => ({}));
+      zeigeLimit(j);
+      const u = Array.isArray(j.urls) && j.urls[0];
+      if (!r.ok || !u) error = j.error || 'failed';
+      else {
+        const p = new Image(); p.src = voll(u); await p.decode();
+        a.urls.push(a.raum ? klein(p) : u);
+        anfragen.delete(a);
+        merken();
+      }
+    } catch (e) { error = 'failed'; }
+    finally { clearTimeout(kill); if (mine === run) setBusy(false); if (error && error !== 'limit') pruefen(); }
+    if (mine !== run) { if (!pop.hidden) leiste(); return; }
+    zeige(a, error ? 0 : 1);
+    if (error) message(error === 'limit' ? limitText() : ERRORS[error] || 'De tweede weergave kon niet worden gemaakt. Probeer het nog eens.', true);
   }
 
   // Herunterladen: gleicher Weg für Server-Bilder und Bilder im eigenen Raum.
@@ -444,6 +498,7 @@ export function initInterior(cfg) {
       setTimeout(() => URL.revokeObjectURL(u), 60000);
     } catch (e) { message('De afbeelding kon niet worden gedownload. Probeer het nog eens.', true); }
   }
+  zweiKnopf.addEventListener('click', zweite);
   $('.interior-laden').addEventListener('click', laden);
   lupe.querySelector('.interior-laden').addEventListener('click', laden);
   stage.addEventListener('click', (e) => {
