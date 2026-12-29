@@ -3,8 +3,6 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { USDZExporter } from 'three/addons/exporters/USDZExporter.js';
 import { TABLE_SHAPES, MATERIAL_TYPES, EDGE_OPTIONS, POWDER_COAT_COLORS, DEFAULT_STATE, BUILD_VERSION } from './config.js?v=e72503eb';
 import { OAK_PHOTO_SIZE_M, OAK_LAMELLAS } from './oak-lamellas.js?v=e72503eb';
 import * as SolidOak from './solidoak.js?v=e72503eb';
@@ -512,8 +510,6 @@ class TableConfigurator {
         this.state.powderCoat = match.id;
       }
     }
-    // ar=1 (QR-code scans): auto-offer AR right after the model loads.
-    if (params.has('ar')) this._autoAR = true;
     // product=<shopify handle>: sell this exact product (own variants/prices).
     // The handle is only valid for the SHAPE the customer arrived on — remember
     // that shape so switching the tabletop form drops the override (fix
@@ -564,12 +560,6 @@ class TableConfigurator {
     if (window.parent !== window) {
       window.parent.postMessage({ type: 'configurator-state', params: params.toString() }, SHOP_URL);
     }
-
-    // NOTE (2026-08-31): no background AR export here any more. Every config
-    // change used to run GLTFExporter + upload on phones, which pushes GPU/JS
-    // memory and was the prime suspect for "WebGL context lost" (blank canvas
-    // with Chrome's broken-canvas icon) on Android. The AR button prepares the
-    // model on tap (with its loader); only one warm-up runs after first load.
   }
 
   // Free the GPU buffers of a model that left the scene. The geometry data
@@ -621,7 +611,6 @@ class TableConfigurator {
     fetchAllPrices().then(() => {
       this._pricesReady = true;
       loadZWProducts().then(() => { this.updatePrice(); this.renderLegGrid(); this.updateColorSwatches(); this.renderEdgeOptions(); this.updateMaterialLabel(); this.updateMaterialSectionIcon(); });
-      setTimeout(() => this._maybeAutoAR(), 1200);
       this.updatePrice();
     });
     // Boot watchdog (2026-08-31): whatever goes wrong on a phone (hung fetch,
@@ -3082,8 +3071,8 @@ class TableConfigurator {
   }
 
   applyTopMaterial(materialTypeId, colorId) {
-    // Track the in-flight texture load so AR export can wait for it —
-    // otherwise a quick "AR starten" tap ships a white tabletop.
+    // Track the in-flight texture load so the interior snapshot can wait for it —
+    // otherwise a quick tap ships a white tabletop.
     const p = this._applyTopMaterialImpl(materialTypeId, colorId);
     this._topMaterialPromise = p.catch(() => {});
     return p;
@@ -3091,7 +3080,7 @@ class TableConfigurator {
 
   // Wait until every visible mesh material with a map actually has its image
   // loaded. Mobile networks load Behandlung/leg textures slowly; exporting
-  // before they arrive produces a white table in AR.
+  // before they arrive produces a white table.
   async _waitForSceneTextures(timeoutMs = 12000) {
     await (this._topMaterialPromise || Promise.resolve());
     const t0 = performance.now();
@@ -5707,15 +5696,6 @@ class TableConfigurator {
       this.resetCamera();
     });
 
-    // AR button
-    document.getElementById('btn-ar').addEventListener('click', () => this.handleAR());
-    document.getElementById('ar-popup-close')?.addEventListener('click', () => {
-      document.getElementById('ar-popup').classList.add('hidden');
-    });
-    document.getElementById('ar-popup')?.addEventListener('click', (e) => {
-      if (e.target === e.currentTarget) e.currentTarget.classList.add('hidden');
-    });
-
     // Save/load button
     document.getElementById('btn-save').addEventListener('click', () => this.showSavedConfigs());
     document.getElementById('saved-popup-close')?.addEventListener('click', () => {
@@ -6045,438 +6025,6 @@ class TableConfigurator {
     popup.classList.remove('hidden');
   }
 
-  // ─── AR (ported from the ZW picnic configurator) ─────────────
-  // Cache uploaded model URLs per configuration so launching is instant.
-  _arKey() {
-    const st = this.state;
-    return [st.shape, st.color, st.length, st.width, st.edge, st.zwLegName, st.powderCoat, st.topThickness, st.variant].join('_');
-  }
-
-  _arEnv() {
-    const ua = navigator.userAgent;
-    const isIOS = /iPhone|iPod|iPad/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-    const isAndroid = /Android/i.test(ua);
-    const isChromeAndroid = isAndroid && /Chrome/.test(ua) && !/SamsungBrowser|EdgA|FxiOS|OPR|Edge\//.test(ua);
-    return { isIOS, isAndroid, isChromeAndroid, isMobile: isIOS || isAndroid };
-  }
-
-  _sceneViewerUrl(glbUrl) {
-    const enc = encodeURIComponent(glbUrl);
-    const httpsFallback =
-      'https://arvr.google.com/scene-viewer/1.0?file=' + enc +
-      '&mode=ar_preferred&resizable=false&title=Zaza%20Woods';
-    if (this._arEnv().isChromeAndroid) {
-      return 'intent://arvr.google.com/scene-viewer/1.0?file=' + enc +
-        '&mode=ar_preferred&resizable=false&title=Zaza%20Woods' +
-        '#Intent;scheme=https;package=com.google.ar.core;action=android.intent.action.VIEW;' +
-        'S.browser_fallback_url=' + encodeURIComponent(httpsFallback) + ';end;';
-    }
-    // Samsung Internet, Firefox, Edge, etc.
-    return httpsFallback;
-  }
-
-  // Programmatic anchor click — more reliable than location.href on Samsung
-  // Internet (blank page instead of Scene Viewer).
-  _openAndroidAR(glbUrl) {
-    const a = document.createElement('a');
-    a.href = this._sceneViewerUrl(glbUrl);
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { try { document.body.removeChild(a); } catch (e) {} }, 1000);
-  }
-
-  // iOS Quick Look: requires <a rel="ar"> with an <img> child — location.href
-  // shows raw file bytes instead of AR.
-  _openIosAR(usdzUrl) {
-    const a = document.createElement('a');
-    a.setAttribute('rel', 'ar');
-    a.href = usdzUrl;
-    const img = document.createElement('img');
-    img.src = 'data:image/gif;base64,R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=';
-    img.alt = '';
-    img.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none';
-    a.appendChild(img);
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { try { document.body.removeChild(a); } catch (e) {} }, 1000);
-  }
-
-  async _uploadARModel(blob, kind) {
-    const ep = kind === 'usdz' ? '/api/upload-usdz' : '/api/upload-glb';
-    const r = await fetch(ep, { method: 'POST', body: blob });
-    if (!r.ok) throw new Error('upload failed (' + kind + ')');
-    const j = await r.json();
-    if (!j || !j.url) throw new Error('upload returned no url');
-    return j.url;
-  }
-
-  // Export + upload current config. Single-flight per (key, coverage); results
-  // cached so the AR button opens instantly once prepared.
-  _prepareAR(both) {
-    if (!this.currentModel) { window.__zwArErr = 'no model'; return Promise.resolve(null); }
-    this._arCache = this._arCache || {};
-    this._arPending = this._arPending || new Map();
-    const env = this._arEnv();
-    const key = this._arKey();
-    const have = this._arCache[key];
-    const needGlb = both || env.isAndroid || !env.isMobile;
-    const needUsdz = both || env.isIOS || !env.isMobile;
-    if (have && (!needGlb || have.glb) && (!needUsdz || have.usdz)) return Promise.resolve(have);
-    const pendKey = key + '|' + (needGlb ? 'g' : '') + (needUsdz ? 'u' : '');
-    if (this._arPending.has(pendKey)) return this._arPending.get(pendKey);
-    const work = (async () => {
-      try {
-        await this._waitForSceneTextures();
-        const out = Object.assign({}, this._arCache[key]);
-        if (needGlb && !out.glb) {
-          const glb = await this.exportSceneToGLB();
-          if (!glb || glb.size < 1000) throw new Error('empty GLB');
-          out.glb = await this._uploadARModel(glb, 'glb');
-        }
-        if (needUsdz && !out.usdz) {
-          const usdz = await this.exportSceneToUSDZ();
-          if (!usdz || usdz.size < 1000) throw new Error('empty USDZ');
-          out.usdz = await this._uploadARModel(usdz, 'usdz');
-        }
-        this._arCache[key] = out;
-      } catch (e) {
-        window.__zwArErr = (e && (e.stack || e.message)) || String(e);
-        console.error('[AR] prepare failed:', e);
-      } finally {
-        this._arPending.delete(pendKey);
-      }
-      return this._arCache[key] || null;
-    })();
-    this._arPending.set(pendKey, work);
-    return work;
-  }
-
-  // Phone: one tap → native AR. Single-flight; sticky toast while preparing.
-  async _launchMobileAR() {
-    if (this._arLaunchInFlight) return this._arLaunchInFlight;
-    this._arLaunchInFlight = (async () => {
-      const env = this._arEnv();
-      this._arCache = this._arCache || {};
-      let c = this._arCache[this._arKey()];
-      const ready = env.isIOS ? (c && c.usdz) : (c && c.glb);
-      if (!ready) {
-        this.showToast(T('AR wird geladen …'), 0); // sticky until prepared
-        c = await this._prepareAR(false);
-      }
-      if (!c) {
-        this.hideToast();
-        const err = window.__zwArErr || 'unbekannt';
-        this.showToast('AR fehlgeschlagen: ' + String(err).slice(0, 90), 5000);
-        return;
-      }
-      this.hideToast();
-      if (env.isIOS && c.usdz)  this._openIosAR(c.usdz);
-      else if (c.glb)           this._openAndroidAR(c.glb);
-      else                      this.showToast('AR auf diesem Ger\u00e4t nicht verf\u00fcgbar');
-    })();
-    try { await this._arLaunchInFlight; } finally { this._arLaunchInFlight = null; }
-  }
-
-  // Schedule background AR preparation on phones (on load + config changes)
-  // so the AR button opens on the FIRST tap.
-  _scheduleARPrep() {
-    if (!this._arEnv().isMobile) return;
-    clearTimeout(this._arPrepTimer);
-    this._arPrepTimer = setTimeout(() => this._prepareAR(false), 900);
-  }
-
-  async handleAR() {
-    const env = this._arEnv();
-    const btn = document.getElementById('btn-ar');
-    if (btn) btn.classList.add('loading');
-    try {
-      if (env.isMobile) {
-        await this._launchMobileAR();
-      } else {
-        this.showARPopup();
-      }
-    } finally {
-      if (btn) btn.classList.remove('loading');
-    }
-  }
-
-  // Called after the initial model load when the page was opened via a
-  // scanned QR code (?ar=1). iOS Safari requires a user gesture to launch
-  // Quick Look, so we show a single prominent tap target instead of the
-  // regular UI — one tap and the table stands in the customer's room.
-  _maybeAutoAR() {
-    if (!this._autoAR) return;
-    this._autoAR = false;
-    const ua = navigator.userAgent;
-    const isIOS = /iPhone|iPod|iPad/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-    const isAndroid = /Android/i.test(ua);
-    if (!isIOS && !isAndroid) return; // desktop: just show the configurator
-    const ov = document.createElement('div');
-    ov.id = 'ar-auto-overlay';
-    ov.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(255,255,255,.94);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:Inter,-apple-system,sans-serif;text-align:center;padding:24px;';
-    ov.innerHTML =
-      '<div style="font-size:19px;font-weight:600;color:#2f2f2f;">' + T('Ihren Tisch in AR ansehen') + '</div>' +
-      '<div style="font-size:14px;color:#777;max-width:280px;">' + T('Stellen Sie den konfigurierten Tisch direkt in Ihren Raum.') + '</div>' +
-      '<button id="ar-auto-go" style="background:#577476;color:#fff;border:0;border-radius:8px;padding:15px 40px;font-size:16px;cursor:pointer;">AR starten</button>' +
-      '<button id="ar-auto-skip" style="background:none;border:0;color:#999;font-size:13px;text-decoration:underline;cursor:pointer;">' + T('Weiter zum Konfigurator') + '</button>';
-    document.body.appendChild(ov);
-    ov.querySelector('#ar-auto-go').addEventListener('click', () => { ov.remove(); this.handleAR(); });
-    ov.querySelector('#ar-auto-skip').addEventListener('click', () => ov.remove());
-  }
-
-  showARPopup() {
-    const popup = document.getElementById('ar-popup');
-    popup.classList.remove('hidden');
-    const qrContainer = document.getElementById('ar-qr');
-    qrContainer.innerHTML = '<div style="font-size:12px;color:#999;padding:60px 0;text-align:center;">' + T('QR wird erstellt …') + '</div>';
-    // Upload both formats, QR points at /ar.html which auto-opens native AR
-    // on the phone (same flow as the ZW picnic configurator).
-    (async () => {
-      const c = await this._prepareAR(true);
-      if (!c || !c.usdz || !c.glb) throw new Error('no models');
-      const arUrl = 'https://zazawoods-esstisch-konfigurator-production.up.railway.app/ar.html' +
-        '?u=' + encodeURIComponent(c.usdz) + '&g=' + encodeURIComponent(c.glb);
-      const qrImg = document.createElement('img');
-      qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(arUrl)}&margin=8`;
-      qrImg.width = 180;
-      qrImg.height = 180;
-      qrImg.style.borderRadius = '8px';
-      qrImg.alt = 'QR Code';
-      qrContainer.innerHTML = '';
-      qrContainer.appendChild(qrImg);
-    })().catch((e) => {
-      console.error('[AR] QR failed:', e);
-      qrContainer.innerHTML = '<div style="font-size:12px;color:#999;padding:60px 0;text-align:center;">QR konnte nicht erstellt werden.</div>';
-    });
-  }
-
-  async startWebXR() {
-    const session = await navigator.xr.requestSession('immersive-ar', {
-      requiredFeatures: ['hit-test', 'dom-overlay'],
-      domOverlay: { root: document.getElementById('viewer') }
-    });
-
-    // Create a separate renderer for WebXR
-    const xrRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    xrRenderer.setPixelRatio(window.devicePixelRatio);
-    xrRenderer.setSize(window.innerWidth, window.innerHeight);
-    xrRenderer.xr.enabled = true;
-    xrRenderer.xr.setReferenceSpaceType('local');
-
-    // Fullscreen overlay for the AR session
-    const overlay = document.createElement('div');
-    overlay.id = 'webxr-overlay';
-    overlay.style.cssText = 'position:fixed;top:0;left:0;width:100vw;height:100vh;z-index:99999;';
-    overlay.appendChild(xrRenderer.domElement);
-
-    // Close button
-    const closeBtn = document.createElement('button');
-    closeBtn.textContent = T('Schließen');
-    closeBtn.style.cssText = 'position:fixed;top:20px;right:20px;z-index:100000;padding:12px 24px;border-radius:24px;border:none;background:rgba(0,0,0,0.7);color:#fff;font-size:14px;font-weight:600;cursor:pointer;';
-    closeBtn.onclick = () => {
-      session.end();
-    };
-    overlay.appendChild(closeBtn);
-    document.body.appendChild(overlay);
-
-    // Clone the current model for AR scene
-    const arScene = new THREE.Scene();
-    const arCamera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 20);
-
-    // Lighting for AR
-    const light = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 1);
-    arScene.add(light);
-    const directional = new THREE.DirectionalLight(0xffffff, 0.8);
-    directional.position.set(0.5, 1, 0.5);
-    arScene.add(directional);
-
-    // Clone model and scale to real-world size (model is in ~meters already)
-    const modelClone = this.currentModel.clone(true);
-    // Remove invisible objects
-    const toRemove = [];
-    modelClone.traverse(ch => { if (!ch.visible) toRemove.push(ch); });
-    toRemove.forEach(o => o.parent?.remove(o));
-    modelClone.visible = false; // hidden until placed
-    arScene.add(modelClone);
-
-    // Reticle for placement
-    const reticleGeom = new THREE.RingGeometry(0.08, 0.1, 32).rotateX(-Math.PI / 2);
-    const reticleMat = new THREE.MeshBasicMaterial({ color: 0xb5956b });
-    const reticle = new THREE.Mesh(reticleGeom, reticleMat);
-    reticle.matrixAutoUpdate = false;
-    reticle.visible = false;
-    arScene.add(reticle);
-
-    let placed = false;
-    let hitTestSource = null;
-
-    await xrRenderer.xr.setSession(session);
-
-    session.addEventListener('end', () => {
-      overlay.remove();
-      xrRenderer.dispose();
-    });
-
-    // Set up hit testing
-    const viewerSpace = await session.requestReferenceSpace('viewer');
-    const hitTestSourceInit = await session.requestHitTestSource({ space: viewerSpace });
-    hitTestSource = hitTestSourceInit;
-
-    // Place model on tap
-    session.addEventListener('select', () => {
-      if (reticle.visible && !placed) {
-        modelClone.position.setFromMatrixPosition(reticle.matrix);
-        modelClone.visible = true;
-        placed = true;
-      } else if (placed) {
-        // Tap again to reposition
-        modelClone.position.setFromMatrixPosition(reticle.matrix);
-      }
-    });
-
-    // Render loop
-    const refSpace = await session.requestReferenceSpace('local');
-    xrRenderer.setAnimationLoop((time, frame) => {
-      if (!frame) return;
-
-      // Hit test for placement reticle
-      if (hitTestSource) {
-        const hitResults = frame.getHitTestResults(hitTestSource);
-        if (hitResults.length > 0) {
-          const hit = hitResults[0];
-          const pose = hit.getPose(refSpace);
-          reticle.visible = true;
-          reticle.matrix.fromArray(pose.transform.matrix);
-        } else {
-          reticle.visible = false;
-        }
-      }
-
-      xrRenderer.render(arScene, arCamera);
-    });
-  }
-
-  // AR viewers (Quick Look / Scene Viewer) light the model with a neutral
-  // environment and NO tone mapping — our viewer runs ACESFilmic at exposure
-  // 1.2 plus warm studio lights, so raw textures look grey/dim in AR.
-  // Compensate by baking a brightness boost into the exported textures.
-  _prepareExportMaterials(root) {
-    const matCache = new Map();
-    root.traverse(o => {
-      if (!o.isMesh || !o.material) return;
-      const mats = Array.isArray(o.material) ? o.material : [o.material];
-      const out = mats.map(m => {
-        if (!m) return m;
-        if (matCache.has(m)) return matCache.get(m);
-        // Rebuild as a MINIMAL PBR material: only map/color/roughness/metalness.
-        // Extras like bumpMap exported the EXT_materials_bump extension which
-        // Google Scene Viewer chokes on — the tabletop simply didn't render
-        // on Android. Quick Look ignores most extras anyway.
-        const c = new THREE.MeshStandardMaterial({
-          color: m.color ? m.color.clone() : undefined,
-          roughness: (m.roughness !== undefined) ? m.roughness : 0.8,
-          metalness: (m.metalness !== undefined) ? m.metalness : 0.0,
-          side: (m.side !== undefined) ? m.side : undefined,
-          transparent: false,
-          opacity: 1
-        });
-        if (m.map && m.map.image && typeof document !== 'undefined') {
-          try {
-            const img = m.map.image;
-            const w = Math.min(img.width || 1024, 1024);
-            const h = Math.min(img.height || 1024, 1024);
-            const cv = document.createElement('canvas');
-            cv.width = w; cv.height = h;
-            const ctx = cv.getContext('2d');
-            ctx.filter = 'brightness(1.25) saturate(1.05)';
-            ctx.drawImage(img, 0, 0, w, h);
-            const tex = new THREE.Texture(cv);
-            tex.colorSpace = THREE.SRGBColorSpace;
-            tex.wrapS = m.map.wrapS; tex.wrapT = m.map.wrapT;
-            tex.repeat.copy(m.map.repeat); tex.offset.copy(m.map.offset);
-            tex.rotation = m.map.rotation; tex.center.copy(m.map.center);
-            tex.flipY = m.map.flipY;
-            tex.needsUpdate = true;
-            c.map = tex;
-          } catch (e) { c.map = m.map; /* canvas blocked — reuse original */ }
-        } else if (m.map) {
-          c.map = m.map;
-        }
-        matCache.set(m, c);
-        return c;
-      });
-      o.material = Array.isArray(o.material) ? out : out[0];
-    });
-  }
-
-  // Ground + center a cloned model for AR export: AR viewers place the model
-  // origin on the detected floor, so any residual Y offset makes the table
-  // float in the air (or sink). Applies to every shape/size automatically.
-  _groundExportClone(modelClone) {
-    modelClone.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(modelClone);
-    if (!isFinite(box.min.y)) return;
-    const center = box.getCenter(new THREE.Vector3());
-    modelClone.position.x -= center.x;
-    modelClone.position.z -= center.z;
-    modelClone.position.y -= box.min.y;
-    modelClone.updateMatrixWorld(true);
-  }
-
-  async exportSceneToUSDZ() {
-    if (!this.currentModel) throw new Error('No model loaded');
-
-    // Clone visible parts only so hidden variants/legs don't get baked in.
-    const exportScene = new THREE.Scene();
-    const modelClone = this.currentModel.clone(true);
-    const toRemove = [];
-    modelClone.traverse(child => { if (!child.visible) toRemove.push(child); });
-    toRemove.forEach(obj => obj.parent?.remove(obj));
-    this._groundExportClone(modelClone);
-    // USDZExporter (r162) kan niet overweg met material-arrays + groups —
-    // splits het blad in één mesh per materiaalgroep (top/kops/kops).
-    try { SolidOak.splitMultiMaterialMeshes(modelClone); } catch (e) { console.error('[SolidOak] USDZ-split faalde:', e); }
-    this._prepareExportMaterials(modelClone);
-    exportScene.add(modelClone);
-
-    const exporter = new USDZExporter();
-    // r0.162 USDZExporter: `parse(scene, options)` returns a Promise<Uint8Array>.
-    // maxTextureSize keeps the file small enough for a fast Quick Look open.
-    const arrayBuffer = await exporter.parse(exportScene, { maxTextureSize: 1024 });
-    return new Blob([arrayBuffer], { type: 'model/vnd.usdz+zip' });
-  }
-
-  async exportSceneToGLB() {
-    if (!this.currentModel) throw new Error('No model loaded');
-
-    const exporter = new GLTFExporter();
-
-    // Clone the visible parts of the scene for export
-    const exportScene = new THREE.Scene();
-    const modelClone = this.currentModel.clone(true);
-
-    // Remove invisible objects to keep export clean
-    const toRemove = [];
-    modelClone.traverse(child => {
-      if (!child.visible) toRemove.push(child);
-    });
-    toRemove.forEach(obj => obj.parent?.remove(obj));
-    this._groundExportClone(modelClone);
-    this._prepareExportMaterials(modelClone);
-
-    exportScene.add(modelClone);
-
-    return new Promise((resolve, reject) => {
-      exporter.parse(
-        exportScene,
-        (buffer) => resolve(new Blob([buffer], { type: 'model/gltf-binary' })),
-        (error) => reject(error),
-        { binary: true }
-      );
-    });
-  }
-
   updateSummary() {
     const shape = TABLE_SHAPES.find(s => s.id === this.state.shape);
     const matType = MATERIAL_TYPES[this.state.materialType];
@@ -6707,7 +6255,6 @@ class TableConfigurator {
       const idle = window.requestIdleCallback || ((f) => setTimeout(f, 2500));
       idle(() => this._prefetchOakTextures());
       setTimeout(() => this._prefetchShapeGLBs(), 6000);
-      setTimeout(() => this._scheduleARPrep(), 8000);
     }
   }
 
